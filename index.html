@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>Ride-Hailing Patterns Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; margin: 20px; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin-bottom: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.03); }
+    .row { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+    button { padding:6px 10px; border-radius:6px; border:1px solid #bbb; background:white; cursor:pointer; }
+    select,input { padding:6px; border-radius:6px; border:1px solid #bbb; }
+    .log { max-height:160px; overflow:auto; background:#fafafa; padding:8px; border-radius:6px; font-family:monospace; font-size:13px; }
+    .badge { background:#eee; padding:2px 6px; border-radius:6px; font-size:12px; }
+    .driver { padding:6px; border:1px dashed #ccc; border-radius:6px; }
+    .driver.online { border-color:green; }
+  </style>
+</head>
+<body>
+
+  <h1>Ride-Hailing App — Observer / Strategy / Command Demo</h1>
+
+  <div class="card">
+    <div class="row">
+      <label>Rider name: <input id="riderName" value="Alice"/></label>
+      <label>From: <input id="from" value="Home"/></label>
+      <label>To: <input id="to" value="Office"/></label>
+    </div>
+
+    <div class="row">
+      <label>Fare Strategy:
+        <select id="fareStrategy">
+          <option value="normal">Normal Fare</option>
+          <option value="surge">Surge Pricing</option>
+          <option value="discount">Discount</option>
+        </select>
+      </label>
+      <label>Distance (km): <input id="distance" type="number" value="10" min="1" style="width:80px"/></label>
+      <button id="bookRide">Book Ride (Command)</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Drivers (simulate accept / cancel)</h3>
+    <div id="drivers" class="row"></div>
+    <div style="margin-top:8px;">
+      <button id="addDriver">Add Driver</button>
+      <button id="resetDrivers">Reset Drivers</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Command History</h3>
+    <div id="history" class="log"></div>
+  </div>
+
+  <div class="card">
+    <h3>Rider Notifications</h3>
+    <div id="notifications" class="log"></div>
+  </div>
+
+  <div class="card">
+    <h3>Fare Breakdown</h3>
+    <div id="fareInfo" class="log"></div>
+  </div>
+
+  <script>
+  /******************************
+   * OOP Classes & Patterns Demo
+   ******************************/
+
+  // ----------------------------
+  // Observer Pattern components
+  // ----------------------------
+  class Subject {
+    constructor() {
+      this.observers = new Set();
+    }
+    subscribe(obs) {
+      this.observers.add(obs);
+    }
+    unsubscribe(obs) {
+      this.observers.delete(obs);
+    }
+    notify(payload) {
+      this.observers.forEach(o => o.update(payload));
+    }
+  }
+
+  // RideRequest is the Subject: riders subscribe to it to get updates
+  class RideRequest extends Subject {
+    constructor(rider) {
+      super();
+      this.rider = rider;
+      this.status = 'INIT'; // INIT | BOOKED | DRIVER_ASSIGNED | ACCEPTED | CANCELED | COMPLETED
+      this.driver = null;
+    }
+
+    setStatus(status, extra = {}) {
+      this.status = status;
+      this.notify({ ride: this, status, extra });
+    }
+
+    assignDriver(driver) {
+      this.driver = driver;
+      this.setStatus('DRIVER_ASSIGNED', { driver });
+    }
+
+    driverAccept(driver) {
+      if (this.driver && this.driver.id === driver.id) {
+        this.setStatus('ACCEPTED', { driver });
+      } else {
+        // if no driver was assigned, accept still notifies (for demo)
+        this.driver = driver;
+        this.setStatus('ACCEPTED', { driver });
+      }
+    }
+
+    driverCancel(driver, reason='Driver canceled') {
+      if (this.driver && this.driver.id === driver.id) {
+        this.setStatus('CANCELED', { driver, reason });
+      } else {
+        // A driver cancels when not assigned — still notify
+        this.setStatus('CANCELED', { driver, reason });
+      }
+    }
+
+    completeRide() {
+      this.setStatus('COMPLETED');
+    }
+  }
+
+  // RiderNotification is an Observer
+  class RiderNotification {
+    constructor(riderName, uiCallback) {
+      this.riderName = riderName;
+      this.uiCallback = uiCallback; // function to display notifications
+    }
+
+    update({ ride, status, extra }) {
+      const msg = `[${new Date().toLocaleTimeString()}] Rider:${this.riderName} - Ride status: ${status}`
+                 + (extra && extra.driver ? ` (Driver: ${extra.driver.name})` : '')
+                 + (extra && extra.reason ? ` - ${extra.reason}` : '');
+      this.uiCallback(msg);
+    }
+  }
+
+  // ----------------------------
+  // Strategy Pattern components
+  // ----------------------------
+  class FareStrategy {
+    calculate(distanceKm, baseFare=50) {
+      throw new Error('Must implement calculate()');
+    }
+  }
+
+  class NormalFare extends FareStrategy {
+    calculate(distanceKm, baseFare=50) {
+      // base + per km
+      return baseFare + distanceKm * 10;
+    }
+  }
+
+  class SurgeFare extends FareStrategy {
+    constructor(multiplier = 1.5) {
+      super();
+      this.multiplier = multiplier;
+    }
+    calculate(distanceKm, baseFare=50) {
+      return Math.round((baseFare + distanceKm * 10) * this.multiplier);
+    }
+  }
+
+  class DiscountFare extends FareStrategy {
+    constructor(discountPercent = 20) {
+      super();
+      this.discountPercent = discountPercent;
+    }
+    calculate(distanceKm, baseFare=50) {
+      const raw = baseFare + distanceKm * 10;
+      return Math.round(raw * (1 - this.discountPercent/100));
+    }
+  }
+
+  class FareCalculator {
+    constructor(strategy = new NormalFare()) {
+      this.strategy = strategy;
+    }
+    setStrategy(strategy) {
+      this.strategy = strategy;
+    }
+    calculate(distanceKm) {
+      return this.strategy.calculate(distanceKm);
+    }
+  }
+
+  // ----------------------------
+  // Command Pattern components
+  // ----------------------------
+  class Command {
+    execute() { throw new Error('execute() must be implemented'); }
+    undo() { /* optional */ }
+    toString() { return this.constructor.name; }
+  }
+
+  // Invoker
+  class RideOperator {
+    constructor() {
+      this.history = [];
+    }
+    executeCommand(cmd) {
+      const res = cmd.execute();
+      this.history.push({ cmd, result: res, time: new Date() });
+      return res;
+    }
+    getHistory() {
+      return this.history;
+    }
+  }
+
+  // Concrete Commands
+  class BookRideCommand extends Command {
+    constructor(rideRequest, fareCalculator, ui) {
+      super();
+      this.rideRequest = rideRequest;
+      this.fareCalculator = fareCalculator;
+      this.ui = ui;
+    }
+    execute() {
+      this.rideRequest.setStatus('BOOKED');
+      const fare = this.fareCalculator.calculate(parseFloat(document.getElementById('distance').value) || 0);
+      this.ui(`Ride booked. Estimated fare: ₹${fare}`);
+      return { fare };
+    }
+  }
+
+  class CancelRideCommand extends Command {
+    constructor(rideRequest, reason='User canceled', ui) {
+      super();
+      this.rideRequest = rideRequest;
+      this.reason = reason;
+      this.ui = ui;
+    }
+    execute() {
+      this.rideRequest.setStatus('CANCELED', { reason: this.reason });
+      this.ui(`Ride canceled: ${this.reason}`);
+    }
+  }
+
+  class RateRideCommand extends Command {
+    constructor(rideRequest, rating, ui) {
+      super();
+      this.rideRequest = rideRequest;
+      this.rating = rating;
+      this.ui = ui;
+    }
+    execute() {
+      // In real app we would persist rating
+      this.ui(`Ride rated ${this.rating}/5 for ride with driver ${this.rideRequest.driver ? this.rideRequest.driver.name : 'N/A'}`);
+      return { rating: this.rating };
+    }
+  }
+
+  // ----------------------------
+  // Simple Driver model for demo
+  // ----------------------------
+  let driverIdCounter = 1;
+  class Driver {
+    constructor(name) {
+      this.id = driverIdCounter++;
+      this.name = name;
+      this.online = true;
+    }
+    acceptRide(rideRequest) {
+      // simulate driver action: accept
+      rideRequest.driverAccept(this);
+    }
+    cancelRide(rideRequest, reason = 'Driver unavailable') {
+      rideRequest.driverCancel(this, reason);
+    }
+  }
+
+  // ----------------------------
+  // UI glue code
+  // ----------------------------
+  const notifBox = document.getElementById('notifications');
+  const historyBox = document.getElementById('history');
+  const fareBox = document.getElementById('fareInfo');
+  const driversDiv = document.getElementById('drivers');
+
+  function showNotification(msg) {
+    const p = document.createElement('div'); p.textContent = msg;
+    notifBox.prepend(p);
+  }
+  function showHistoryLine(msg) {
+    const p = document.createElement('div'); p.textContent = msg;
+    historyBox.prepend(p);
+  }
+  function showFare(msg) {
+    const p = document.createElement('div'); p.textContent = msg;
+    fareBox.prepend(p);
+  }
+
+  // Application state
+  let currentRide = null;
+  let riderNotifier = null;
+  let fareCalculator = new FareCalculator(new NormalFare());
+  let operator = new RideOperator();
+  let drivers = [];
+
+  function renderDrivers() {
+    driversDiv.innerHTML = '';
+    drivers.forEach(d => {
+      const wrap = document.createElement('div');
+      wrap.className = 'driver' + (d.online ? ' online' : '');
+      wrap.style.display = 'flex';
+      wrap.style.flexDirection = 'column';
+      wrap.style.gap = '6px';
+      wrap.style.padding = '8px';
+      wrap.style.minWidth = '140px';
+      const name = document.createElement('div'); name.textContent = `${d.name} (#${d.id})`;
+      const btnRow = document.createElement('div'); btnRow.style.display='flex'; btnRow.style.gap='6px';
+      const acceptBtn = document.createElement('button'); acceptBtn.textContent = 'Accept';
+      const cancelBtn = document.createElement('button'); cancelBtn.textContent='Cancel';
+      acceptBtn.onclick = () => {
+        if (!currentRide) { showNotification('No active ride to accept'); return; }
+        d.acceptRide(currentRide);
+        showHistoryLine(`Driver ${d.name} accepted ride`);
+      };
+      cancelBtn.onclick = () => {
+        if (!currentRide) { showNotification('No active ride to cancel'); return; }
+        d.cancelRide(currentRide);
+        showHistoryLine(`Driver ${d.name} canceled ride`);
+      };
+      btnRow.appendChild(acceptBtn); btnRow.appendChild(cancelBtn);
+      wrap.appendChild(name); wrap.appendChild(btnRow);
+      driversDiv.appendChild(wrap);
+    });
+  }
+
+  document.getElementById('addDriver').addEventListener('click', () => {
+    const name = 'Driver' + (drivers.length + 1);
+    const d = new Driver(name);
+    drivers.push(d);
+    renderDrivers();
+  });
+
+  document.getElementById('resetDrivers').addEventListener('click', () => {
+    drivers = [];
+    driverIdCounter = 1;
+    renderDrivers();
+  });
+
+  // Booking process
+  document.getElementById('bookRide').addEventListener('click', () => {
+    const riderName = document.getElementById('riderName').value || 'Unknown';
+    const from = document.getElementById('from').value || 'X';
+    const to = document.getElementById('to').value || 'Y';
+    const distance = parseFloat(document.getElementById('distance').value) || 0;
+
+    // set chosen strategy
+    const strat = document.getElementById('fareStrategy').value;
+    if (strat === 'normal') fareCalculator.setStrategy(new NormalFare());
+    else if (strat === 'surge') fareCalculator.setStrategy(new SurgeFare(2.0)); // surge multiplier 2x for demo
+    else if (strat === 'discount') fareCalculator.setStrategy(new DiscountFare(25)); // 25% discount
+
+    // create ride request and register rider observer
+    currentRide = new RideRequest(riderName);
+    riderNotifier = new RiderNotification(riderName, showNotification);
+    currentRide.subscribe(riderNotifier);
+
+    // create and execute booking command
+    const bookCmd = new BookRideCommand(currentRide, fareCalculator, (m) => {
+      showFare(`[BOOK] ${m}`);
+      showHistoryLine(`[BOOK CMD] ${m}`);
+    });
+    const result = operator.executeCommand(bookCmd);
+    showHistoryLine(`Executed ${bookCmd} -> ${JSON.stringify(result)}`);
+
+    // assign first available driver automatically for demo (if any)
+    if (drivers.length > 0) {
+      currentRide.assignDriver(drivers[0]);
+      showHistoryLine(`Assigned Driver ${drivers[0].name} automatically`);
+    }
+  });
+
+  // Subscribe to ride state changes to show fare when accepted and to optionally auto-complete
+  function onRideEventHandler(payload) {
+    // payload: { ride, status, extra }
+    const { status, extra, ride } = payload;
+    if (status === 'ACCEPTED') {
+      const dist = parseFloat(document.getElementById('distance').value) || 0;
+      const fare = fareCalculator.calculate(dist);
+      showFare(`Driver ${extra.driver.name} accepted. Payable: ₹${fare}`);
+      showHistoryLine(`Fare computed: ₹${fare}`);
+      // For demo, auto-complete after short delay
+      setTimeout(() => {
+        ride.completeRide();
+        // Then rate
+        const rateCmd = new RateRideCommand(ride, 5, (m) => showHistoryLine(`[RATE CMD] ${m}`));
+        operator.executeCommand(rateCmd);
+      }, 1500);
+    } else if (status === 'CANCELED') {
+      showFare(`Ride was canceled. Reason: ${extra.reason || 'N/A'}`);
+      // Optionally allow rebooking or assign other driver
+    } else if (status === 'COMPLETED') {
+      showFare(`Ride completed. Thank you!`);
+    }
+  }
+
+  // Subscribe the global handler to every new ride (we do this by attaching when currentRide is created)
+  // In our demo, onBook we created currentRide and subscribed riderNotifier; also attach this global handler:
+  // We'll patch RideRequest.subscribe to auto-add global handler after book: implement below by wrapping create step:
+  // For simplicity, we attach handler inside Book command's execute — but we can also observe rideRequest here:
+  // So we'll just watch the global mutation via setInterval to re-subscribe any new currentRide (simple approach for demo)
+  let lastRideRef = null;
+  setInterval(() => {
+    if (currentRide && currentRide !== lastRideRef) {
+      currentRide.subscribe({ update: onRideEventHandler });
+      lastRideRef = currentRide;
+      showHistoryLine('Subscribed system handler to new ride');
+    }
+  }, 400);
+
+  // Initialize UI
+  renderDrivers();
+
+  // Small demo helpers to populate drivers automatically
+  (function addThreeDrivers() {
+    drivers.push(new Driver('Raja'));
+    drivers.push(new Driver('Imran'));
+    drivers.push(new Driver('Priya'));
+    renderDrivers();
+  })();
+
+  </script>
+</body>
+</html>
